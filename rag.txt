@@ -1,0 +1,49 @@
+# rag.py (only the answer() method shown; keep the rest of the file as-is)
+
+    def answer(
+        self,
+        question: str,
+        use_rag: bool = True,
+        extra_context: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Answer a question using optional RAG + extra tool context.
+        FIX: if use_rag is True but vector store is missing, we silently downgrade to no-RAG.
+        """
+        context_blocks: List[str] = []
+        used_rag_flag = False
+
+        if use_rag and self.vector_store:
+            rag_context = self.build_context(question, k=3)
+            if rag_context:
+                context_blocks.append(rag_context)
+                used_rag_flag = True
+        elif use_rag and not self.vector_store:
+            # Downgrade: proceed without RAG instead of erroring.
+            used_rag_flag = False
+
+        if extra_context.strip():
+            context_blocks.append(extra_context.strip())
+
+        context_str = "\n\n".join(context_blocks).strip()
+        sys_inst = "Answer the user's question concisely and factually. If context is provided, prefer it."
+        if context_str:
+            sys_inst += " Cite facts from the provided context; do not invent details."
+
+        prompt = (
+            f"<|im_start|>system\n{sys_inst}\n"
+            f"{'Context: ' + context_str if context_str else ''}<|im_end|>\n"
+            f"<|im_start|>user\n{question}<|im_end|>\n"
+            f"<|im_start|>assistant\n"
+        )
+
+        try:
+            answer = self.generate(prompt)
+            return {
+                "question": question,
+                "answer": answer,
+                "used_rag": used_rag_flag,
+                "has_extra_context": bool(extra_context.strip()),
+            }
+        except Exception as e:
+            return {"error": f"Generation failed: {e}"}

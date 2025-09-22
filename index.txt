@@ -1,0 +1,60 @@
+<!DOCTYPE HTML>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Local RAG + Agents</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="container">
+    <div class="upload-section">
+      <h2>Upload PDF</h2>
+      <input type="file" id="pdfFile" accept="application/pdf" />
+      <button id="uploadBtn">Upload</button>
+      <div id="uploadResult" class="small"></div>
+    </div>
+
+    <div class="chat-section">
+      <h2>Ask a Question</h2>
+      <div class="row">
+        <input type="text" id="questionInput" placeholder="Enter your question here" />
+      </div>
+
+      <div class="row toggles">
+        <label><input type="checkbox" id="useRag" checked /> Use RAG context</label>
+        <label><input type="checkbox" id="enableAgents" /> Enable Agents</label>
+      </div>
+
+      <div id="agentsPanel" class="panel hidden">
+        <h3>Agents & Tools (optional)</h3>
+        <div class="row">
+          <label><input type="checkbox" class="agent" value="planner" /> Planner</label>
+          <label><input type="checkbox" class="agent" value="cot" /> CoT (hidden)</label>
+          <label><input type="checkbox" class="agent" value="reasoner" /> Reasoner</label>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" class="tool" value="web_search" /> Web Search Tool</label>
+        </div>
+      </div>
+
+      <div class="row">
+        <button id="askBtn">Ask</button>
+        <button id="clearBtn" class="secondary">Clear Chat</button>
+      </div>
+
+      <div id="chatOutput" class="chat-output"></div>
+
+      <div id="tracePanel" class="trace-panel hidden">
+        <div class="trace-header">
+          <h3>Agent Trace</h3>
+          <button id="toggleTrace" class="secondary">Hide</button>
+        </div>
+        <div id="traceContent" class="trace-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/script.js"></script>
+</body>
+</html>

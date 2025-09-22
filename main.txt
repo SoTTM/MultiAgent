@@ -1,0 +1,107 @@
+# main.py
+from __future__ import annotations
+
+import logging
+from typing import List
+
+import uvicorn
+from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from rag import LocalRAG
+from agents import AgentOrchestrator
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("app")
+
+app = FastAPI(title="Local RAG + Agents API", version="1.2.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+rag = LocalRAG()
+orch = AgentOrchestrator(rag)
+
+
+class AskPayload(BaseModel):
+    question: str = Field(..., min_length=1)
+    use_rag: bool = Field(True, description="Use vector-store context if available")
+    enable_agents: bool = Field(False, description="Toggle to use agents layer")
+    agents: List[str] = Field(default_factory=list, description="['planner','cot','reasoner']")
+    tools: List[str] = Field(default_factory=list, description="['web_search']")
+
+
+@app.post("/upload")
+async def upload_pdf(file: UploadFile = File(...)):
+    if file.content_type != "application/pdf":
+        raise HTTPException(status_code=400, detail="Invalid file type. Please upload a PDF.")
+    try:
+        file_bytes = await file.read()
+        result = rag.process_pdf_file(file_bytes)
+        if "error" in result:
+            raise HTTPException(status_code=400, detail=result["error"])
+        return {
+            "message": f"Processed PDF with {result['num_chunks']} chunks.",
+            "ocr_preview": result["ocr_preview"],
+            "ocr_length": result["ocr_length"],
+            "processed_pages": result["processed_pages"],
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        log.exception("Upload failed")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/ask")
+async def ask_question(payload: AskPayload):
+    # Run agents layer (optional)
+    extra_context = ""
+    trace: List[dict] = []
+    if payload.enable_agents or payload.agents or payload.tools:
+        agent_out = orch.run(
+            question=payload.question,
+            enabled_agents=payload.agents,
+            enabled_tools=payload.tools,
+        )
+        extra_context = agent_out.get("extra_context", "")
+        trace.extend(agent_out.get("trace", []))
+
+    # Core answer (RAG is optional; if no store, it silently skips)
+    result = rag.answer(
+        question=payload.question,
+        use_rag=payload.use_rag,
+        extra_context=extra_context,
+    )
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+
+    # Optional post-edit (reasoner)
+    if payload.enable_agents or ("reasoner" in payload.agents):
+        post = orch.post_edit(result["answer"], payload.agents)
+        result["answer"] = post["answer"]
+        trace.extend(post.get("trace", []))
+
+    result["agents_used"] = payload.agents
+    result["tools_used"] = payload.tools
+    result["trace"] = trace
+    return result
+
+
+@app.get("/")
+async def read_index():
+    return FileResponse("static/index.html")
+
+
+if __name__ == "__main__":
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

@@ -1,0 +1,141 @@
+// static/script.js
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+// DOM
+const uploadBtn = $("#uploadBtn");
+const pdfFile = $("#pdfFile");
+const uploadResult = $("#uploadResult");
+
+const askBtn = $("#askBtn");
+const clearBtn = $("#clearBtn");
+const questionInput = $("#questionInput");
+const chatOutput = $("#chatOutput");
+
+const useRag = $("#useRag");
+const enableAgents = $("#enableAgents");
+const agentsPanel = $("#agentsPanel");
+
+const tracePanel = $("#tracePanel");
+const traceContent = $("#traceContent");
+const toggleTraceBtn = $("#toggleTrace");
+
+// Toggle Agents panel
+enableAgents.addEventListener("change", () => {
+  agentsPanel.classList.toggle("hidden", !enableAgents.checked);
+  tracePanel.classList.toggle("hidden", true);
+});
+
+// Toggle Trace show/hide
+toggleTraceBtn.addEventListener("click", () => {
+  const isHidden = traceContent.classList.toggle("hidden");
+  toggleTraceBtn.textContent = isHidden ? "Show" : "Hide";
+});
+
+// Helpers
+function appendBubble(type, text) {
+  const div = document.createElement("div");
+  div.className = type;
+  div.textContent = text;
+  chatOutput.appendChild(div);
+  chatOutput.scrollTop = chatOutput.scrollHeight;
+}
+
+function renderTrace(steps = []) {
+  traceContent.innerHTML = "";
+  if (!steps.length) {
+    traceContent.innerHTML = `<div class="trace-item"><span class="badge">trace</span> No agent steps.</div>`;
+    return;
+  }
+  steps.forEach((s) => {
+    const item = document.createElement("div");
+    item.className = "trace-item";
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = s.stage || "step";
+    const msg = document.createElement("div");
+    msg.className = "trace-msg";
+    msg.textContent = s.message || "";
+    item.appendChild(badge);
+    item.appendChild(msg);
+    if (s.output) {
+      const out = document.createElement("pre");
+      out.className = "trace-output";
+      out.textContent = s.output;
+      item.appendChild(out);
+    }
+    traceContent.appendChild(item);
+  });
+}
+
+// Upload
+uploadBtn.addEventListener("click", async () => {
+  if (!pdfFile.files.length) {
+    uploadResult.textContent = "Please choose a PDF file first.";
+    return;
+  }
+  const formData = new FormData();
+  formData.append("file", pdfFile.files[0]);
+
+  uploadResult.textContent = "Uploading…";
+  try {
+    const res = await fetch("/upload", { method: "POST", body: formData });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Upload failed");
+    uploadResult.innerHTML =
+      `✅ ${data.message} • pages: ${data.processed_pages} • OCR preview length: ${data.ocr_length}`;
+  } catch (err) {
+    uploadResult.textContent = `❌ ${err.message}`;
+  }
+});
+
+// Ask
+askBtn.addEventListener("click", async () => {
+  const question = questionInput.value.trim();
+  if (!question) return;
+
+  appendBubble("question", "Q: " + question);
+
+  const payload = {
+    question,
+    use_rag: !!useRag.checked,
+    enable_agents: !!enableAgents.checked,
+    agents: $$(".agent:checked").map((n) => n.value),
+    tools: $$(".tool:checked").map((n) => n.value),
+  };
+
+  try {
+    const res = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Request failed");
+
+    appendBubble("answer", "A: " + data.answer);
+
+    const meta = [];
+    if (data.used_rag) meta.push("RAG");
+    if ((data.agents_used || []).length) meta.push("Agents: " + data.agents_used.join(", "));
+    if ((data.tools_used || []).length) meta.push("Tools: " + data.tools_used.join(", "));
+    if (meta.length) appendBubble("meta", "• " + meta.join(" • "));
+
+    // Show trace
+    if (Array.isArray(data.trace)) {
+      renderTrace(data.trace);
+      tracePanel.classList.remove("hidden");
+      traceContent.classList.remove("hidden");
+      toggleTraceBtn.textContent = "Hide";
+    }
+  } catch (err) {
+    appendBubble("error", "Error: " + err.message);
+  }
+});
+
+// Clear
+clearBtn.addEventListener("click", () => {
+  chatOutput.innerHTML = "";
+  questionInput.value = "";
+  tracePanel.classList.add("hidden");
+});

@@ -1,0 +1,166 @@
+# agents.py
+from __future__ import annotations
+
+import html
+import logging
+import re
+from typing import Dict, Any, List
+
+import requests
+
+from rag import LocalRAG
+
+log = logging.getLogger(__name__)
+
+
+def _strip_tags(text: str) -> str:
+    return re.sub(r"<[^>]+>", "", text)
+
+
+class WebSearchTool:
+    """
+    Lightweight web search (DuckDuckGo HTML endpoint).
+    Returns tidy plain text snippets for context + trace.
+    """
+    def __init__(self, max_results: int = 5, timeout: int = 10):
+        self.max_results = max_results
+        self.timeout = timeout
+
+    def search(self, query: str) -> Dict[str, Any]:
+        try:
+            r = requests.get(
+                "https://duckduckgo.com/html/",
+                params={"q": query},
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=self.timeout,
+            )
+            r.raise_for_status()
+            html_text = r.text
+
+            # Extract result blocks (very simple heuristics)
+            # Titles are <a ... class="result__a">; snippets are in class="result__snippet"
+            titles = re.findall(r'class="result__a".*?>(.*?)</a>', html_text, flags=re.S)
+            snippets = re.findall(r'class="result__snippet".*?>(.*?)</a?>', html_text, flags=re.S)
+
+            results = []
+            for i in range(min(self.max_results, max(len(titles), len(snippets)))):
+                t = _strip_tags(html.unescape(titles[i])) if i < len(titles) else ""
+                s = _strip_tags(html.unescape(snippets[i])) if i < len(snippets) else ""
+                line = (t or "Untitled").strip()
+                if s:
+                    line += f" — {s.strip()}"
+                if line:
+                    results.append(line)
+
+            extra_context = ""
+            if results:
+                extra_context = "Web search results:\n" + "\n".join(f"- {x}" for x in results[: self.max_results])
+
+            return {
+                "ok": True,
+                "results": results,
+                "extra_context": extra_context,
+            }
+        except Exception as e:
+            log.warning("Web search failed: %s", e)
+            return {"ok": False, "results": [], "extra_context": ""}
+
+
+class PlannerAgent:
+    def plan(self, question: str, available_tools: List[str]) -> List[str]:
+        plan: List[str] = []
+        q = question.lower()
+        if ("latest" in q or "today" in q or "current" in q) and "web_search" in available_tools:
+            plan.append("web_search")
+        # You can add more routing rules here.
+        return plan
+
+
+class CoTAgent:
+    """Hidden reasoning step (we only trace that it RAN, not its content)."""
+    def run(self, llm: LocalRAG, question: str, context: str) -> None:
+        internal_prompt = (
+            "<|im_start|>system\n"
+            "Think through the problem step-by-step. Use the context if available. "
+            "Do not include your reasoning in the final answer.\n"
+            f"Context:\n{context}\n<|im_end|>\n"
+            f"<|im_start|>user\nQuestion: {question}\n"
+            "Provide a concise internal plan only. Do not answer the user.\n<|im_end|>\n"
+            "<|im_start|>assistant\n"
+        )
+        _ = llm.generate(internal_prompt)  # intentionally discarded
+
+
+class ReasonerAgent:
+    """Returns a non-CoT short issue list we CAN show in trace."""
+    def check(self, llm: LocalRAG, draft_answer: str) -> str:
+        internal_prompt = (
+            "<|im_start|>system\n"
+            "List any issues with factual consistency, missing context, or clarity in <=5 bullet points. "
+            "If none, return 'OK'. Keep it brief.\n<|im_end|>\n"
+            f"<|im_start|>user\nDraft Answer:\n{draft_answer}\n<|im_end|>\n"
+            "<|im_start|>assistant\n"
+        )
+        return llm.generate(internal_prompt).strip()
+
+
+class AgentOrchestrator:
+    def __init__(self, llm: LocalRAG):
+        self.llm = llm
+        self.planner = PlannerAgent()
+        self.cot = CoTAgent()
+        self.reasoner = ReasonerAgent()
+        self.web = WebSearchTool()
+
+    def run(
+        self,
+        question: str,
+        enabled_agents: List[str],
+        enabled_tools: List[str],
+    ) -> Dict[str, Any]:
+        trace: List[Dict[str, Any]] = []
+        extra_context_parts: List[str] = []
+
+        # Planner
+        if "planner" in enabled_agents:
+            plan = self.planner.plan(question, enabled_tools)
+            trace.append({"stage": "planner", "message": f"Planned tools: {', '.join(plan) if plan else 'none'}"})
+        else:
+            plan = []
+
+        # Tools (web_search)
+        want_web = ("web_search" in enabled_tools) and ("web_search" in plan or "planner" not in enabled_agents)
+        if "web_search" in enabled_tools and want_web:
+            sr = self.web.search(question)
+            if sr.get("extra_context"):
+                extra_context_parts.append(sr["extra_context"])
+            trace.append({
+                "stage": "web_search",
+                "message": f"Got {len(sr.get('results', []))} result(s).",
+                "output": "\n".join(sr.get("results", [])[:5])
+            })
+
+        # CoT (hidden)
+        if "cot" in enabled_agents:
+            self.cot.run(self.llm, question, "\n\n".join(extra_context_parts))
+            trace.append({"stage": "cot", "message": "CoT ran (hidden). No chain-of-thought exposed."})
+
+        extra_context = "\n\n".join(extra_context_parts)
+        return {"extra_context": extra_context, "trace": trace}
+
+    def post_edit(self, draft_answer: str, enabled_agents: List[str]) -> Dict[str, Any]:
+        trace: List[Dict[str, Any]] = []
+        final = draft_answer
+        if "reasoner" in enabled_agents:
+            issues = self.reasoner.check(self.llm, draft_answer)
+            trace.append({"stage": "reasoner", "message": "Reasoner check", "output": issues})
+            if issues.upper() != "OK" and len(issues) < 600:
+                prompt = (
+                    "<|im_start|>system\n"
+                    "Revise the answer to address these issues while staying concise.\n<|im_end|>\n"
+                    f"<|im_start|>user\nAnswer:\n{draft_answer}\nIssues:\n{issues}\n<|im_end|>\n"
+                    "<|im_start|>assistant\n"
+                )
+                final = self.llm.generate(prompt)
+                trace.append({"stage": "reasoner", "message": "Applied revision based on issues"})
+        return {"answer": final, "trace": trace}
