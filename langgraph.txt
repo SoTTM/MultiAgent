@@ -1,0 +1,22 @@
+# --- begin compatibility shim for TOOL_MESSAGE_BLOCK_TYPES ---
+import sys, types
+
+try:
+    # Where the constant actually lives in langchain-core 0.3.76
+    from langchain_core.tools.base import TOOL_MESSAGE_BLOCK_TYPES
+except Exception:
+    # Fallback: define a conservative default set (matches LC/Graph expectations)
+    TOOL_MESSAGE_BLOCK_TYPES = (
+        "text", "image_url", "image", "json", "search_result", "custom_tool_call_output"
+    )
+
+# Some LangGraph builds import it from a messages utils path.
+# Create a tiny shim module that exposes the constant at that path.
+shim_mod_name = "langchain_core.messages.utils"
+shim = sys.modules.get(shim_mod_name) or types.ModuleType(shim_mod_name)
+setattr(shim, "TOOL_MESSAGE_BLOCK_TYPES", TOOL_MESSAGE_BLOCK_TYPES)
+sys.modules[shim_mod_name] = shim
+# --- end shim ---
+
+# Now it's safe to import langgraph / your app code
+import langgraph
