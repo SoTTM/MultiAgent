@@ -1,3 +1,12 @@
+@app.get("/debug/echo")
+async def echo_debug():
+    return {
+        "ok": True,
+        "notes": "This endpoint helps verify the server is alive and the JSON structure you expect exists in responses from /ask.",
+        "expected_fields_from_ask": ["answer", "used_rag", "agents_used", "tools_used", "trace"]
+    }
+
+
 # main.py (inside your /ask handler)
 result = rag.answer(
     question=payload.question,
@@ -37,3 +46,4 @@ result["tools_used"] = tools_used
 result["trace"] = trace
 
 return result
+
