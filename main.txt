@@ -1,49 +1,44 @@
-@app.get("/debug/echo")
-async def echo_debug():
-    return {
-        "ok": True,
-        "notes": "This endpoint helps verify the server is alive and the JSON structure you expect exists in responses from /ask.",
-        "expected_fields_from_ask": ["answer", "used_rag", "agents_used", "tools_used", "trace"]
-    }
+# main.py (inside your /ask endpoint, after you've parsed payload)
 
-
-# main.py (inside your /ask handler)
 result = rag.answer(
     question=payload.question,
     use_rag=payload.use_rag,
     extra_context=""
 )
 
-trace: List[Dict[str, Any]] = []
-trace.append({
+# Always start the trace with a RAG row
+trace = [{
     "stage": "rag",
     "message": "RAG pipeline" if result.get("used_rag") else "No RAG (disabled)",
     "output": ""
-})
+}]
 
-# Agents/tools
 agents_used = payload.agents if payload.enable_agents else []
 tools_used = payload.tools or []
 
 if agents_used or tools_used:
-    orch = AgentOrchestrator(rag, rag)
+    # ✅ FIX: pass only the LLM instance (your LocalRAG object)
+    orch = AgentOrchestrator(rag)
+
     post = orch.run(
         question=payload.question,
         draft_answer=result.get("answer", ""),
         enabled_agents=agents_used,
         enabled_tools=tools_used
     )
-    # Merge answer + “extra blocks” (e.g., web search summary) back into the text
+
+    # If your orchestrator returns extra blocks (e.g., web search summary), append them
     extra_blocks = post.get("extra_blocks") or []
     if extra_blocks:
-        result["answer"] = (result.get("answer","") + "\n\n" + "\n\n".join(extra_blocks)).strip()
+        result["answer"] = (result.get("answer", "") + "\n\n" + "\n\n".join(extra_blocks)).strip()
 
     trace.extend(post.get("trace", []))
 
-# Surface telemetry to UI
+# Ensure at least one trace row
+if not trace:
+    trace = [{"stage": "orchestrator", "message": "No tools/agents selected", "output": ""}]
+
 result["agents_used"] = agents_used
 result["tools_used"] = tools_used
 result["trace"] = trace
-
 return result
-
